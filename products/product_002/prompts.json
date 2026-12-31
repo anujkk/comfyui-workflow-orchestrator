@@ -1,0 +1,34 @@
+{
+    "prompts": [
+        {
+            "id": "prompt_001",
+            "name": "Luxury Bathroom Vanity",
+            "enabled": false,
+            "prompt": "Create a premium photorealistic fragrance advertising photograph using the supplied product reference images as the exact visual source for the perfume bottle. Show the same bottle standing upright on a warm beige travertine vanity in an elegant modern bathroom. Style the scene with restrained luxury: softly veined natural stone, a subtle brushed-brass detail and a softly blurred neutral bathroom background. Use gentle morning window light from the upper left, realistic highlights on the glass and a soft natural contact shadow beneath the bottle. Keep the bottle as the clear hero subject, fully visible, with clean negative space around it. Preserve the bottle's exact silhouette, proportions, glass shape, liquid colour, cap, label, typography, logo, printed details and all packaging features exactly as shown in the references. Do not redesign, reinterpret, add, remove or invent any product details. The product must remain sharply focused and legible; the background may have a subtle photographic depth of field. High-end commercial product photography, refined warm-neutral colour grading, realistic materials, natural reflections."
+        },
+        {
+            "id": "prompt_002",
+            "name": "Dark Luxury Editorial",
+            "enabled": false,
+            "prompt": "Create a sophisticated, photorealistic luxury fragrance campaign image using the supplied reference images to reproduce the exact perfume bottle. Place the bottle upright on a dark charcoal stone plinth in a dramatic, minimal studio setting. Use a deep warm-black background with subtle tonal texture, a controlled soft key light from the upper side, delicate rim lighting along the glass edges and realistic reflections on the bottle. Add a restrained amber-gold glow in the atmosphere that complements the fragrance liquid, without obscuring the product. Keep the composition elegant and uncluttered, with the bottle fully visible and visually dominant. Preserve its exact geometry, proportions, glass, liquid, cap, label, logo, typography, colours and printed details from the supplied references. Do not alter or regenerate the branding or packaging. Keep all product text and details crisp. Premium dark luxury editorial photography, realistic lighting and materials, polished commercial finish."
+        },
+        {
+            "id": "prompt_003",
+            "name": "Sunlit Minimalist Interior",
+            "enabled": true,
+            "prompt": "Create a bright, premium lifestyle product photograph featuring the exact perfume bottle shown in the supplied reference images. Position it upright on a pale cream limestone console in a calm, minimalist interior. In the background, include softly out-of-focus architectural details, warm ivory walls and a delicate play of sunlight through a nearby window. Let natural directional sunlight create gentle highlights through the glass and a believable soft shadow on the surface. Use a warm, understated palette of cream, sand and muted gold. Keep the product fully visible, correctly proportioned and the primary focus, with generous uncluttered space around it. Match the reference bottle exactly: do not change its silhouette, dimensions, glass shape, liquid colour, cap, label design, logo, typography or any printed details. Do not add accessories to the bottle or invent branding. Photorealistic high-end fragrance advertising, natural light, realistic surface texture and subtle depth of field."
+        },
+        {
+            "id": "prompt_004",
+            "name": "Botanical Spa Setting",
+            "enabled": true,
+            "prompt": "Create a photorealistic premium fragrance lifestyle advertisement using the supplied product reference images as the exact source of truth for the bottle. Show the perfume standing upright on a smooth light-beige stone surface in a serene botanical spa setting. Place a few softly blurred green leaves in the distant background and use a calm palette of warm stone, muted olive and natural green. Soft diffused daylight should illuminate the scene, producing realistic glass highlights and a subtle contact shadow beneath the bottle. Keep foliage away from the product so that no part of the bottle, cap or label is covered. The bottle must remain fully visible, sharp and dominant. Preserve every visible product feature from the references, including exact silhouette, proportions, glass, liquid colour, cap, label, logo, typography and printed details. Do not redesign, distort, obscure or invent any packaging elements. Elegant, understated commercial product photography with realistic materials and a softly defocused background."
+        },
+        {
+            "id": "prompt_005",
+            "name": "Premium Gift Presentation",
+            "enabled": false,
+            "prompt": "Create an upscale, photorealistic fragrance advertising photograph featuring the exact perfume bottle in the supplied reference images. Place the bottle upright on a refined warm taupe display surface in a premium boutique or gift-presentation environment. Use a softly blurred background with subtle architectural lines, muted champagne-gold accents and elegant neutral materials. Illuminate the bottle with soft directional studio light that reveals the glass edges and the colour of the fragrance while maintaining realistic reflections and a natural contact shadow. Keep the scene tasteful and minimal; do not add a second bottle, packaging box, ribbons, text, graphics or decorative objects that compete with the product. Show the complete bottle, unobstructed, as the central hero subject. Reproduce the product exactly as provided: preserve its shape, proportions, glass, liquid, cap, label, logo, typography, colours and all printed details. Never reinterpret or fabricate branding. High-end retail campaign photography, precise product presentation, natural-looking lighting and polished realistic finish."
+        }
+    ]
+}

@@ -1,0 +1,42 @@
+
+# Python cache and compiled files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Environment variables and credentials
+.env
+.env.*
+!.env.example
+
+# Runtime logs and reports
+logs/*
+!logs/.gitkeep
+
+# Generated product outputs
+products/*/output/
+
+# Private product reference images
+products/*/images/*
+!products/*/images/.gitkeep
+
+# Temporary files
+*.tmp
+*.bak
+*.swp
+.DS_Store
+Thumbs.db
+
+# IDE settings
+.idea/
+.vscode/
+
+# Keep this directory available for sanitized examples
+!examples/
+!examples/sample-reports/
+!examples/sample-reports/*.json

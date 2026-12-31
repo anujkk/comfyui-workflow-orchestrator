@@ -74,6 +74,23 @@ Add four reference images under the appropriate product's `images/` directory:
 
 Configure generation prompts in the product's `prompts.json` file.
 
+### Example Configuration
+
+A generic product configuration template is available in:
+
+```text
+examples/product-template/prompts.json
+```
+
+Use it as a starting point when configuring a new product.
+
+1. Create a new product directory under `products/`.
+2. Add an `images/` directory containing the four required reference images.
+3. Copy the example `prompts.json` into the product directory.
+4. Edit the prompt names, descriptions and enabled states to suit your product.
+
+The example demonstrates the supported prompt configuration structure. It does not include product reference images.
+
 ## Usage
 
 ### Process a product

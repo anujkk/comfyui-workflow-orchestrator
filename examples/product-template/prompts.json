@@ -1,0 +1,16 @@
+{
+  "prompts": [
+    {
+      "id": "prompt_001",
+      "name": "Minimalist Studio",
+      "enabled": true,
+      "prompt": "Create a premium photorealistic commercial product photograph using the supplied reference images as the exact visual source. Place the product on a clean, minimalist studio surface with a softly blurred neutral background. Use soft directional studio lighting, realistic shadows and reflections. Preserve the exact product shape, proportions, colours, branding, labels and all visible details from the reference images. Do not redesign or invent product features. Keep the product fully visible, sharply focused and visually dominant."
+    },
+    {
+      "id": "prompt_002",
+      "name": "Lifestyle Setting",
+      "enabled": false,
+      "prompt": "Create a premium photorealistic lifestyle advertising photograph featuring the exact product shown in the supplied reference images. Place it in an elegant, natural environment with realistic materials, balanced composition and soft directional lighting. Preserve the product's exact geometry, proportions, colours, branding, labels and visible details. Do not modify or invent any product features. Keep the complete product visible and sharply focused."
+    }
+  ]
+}

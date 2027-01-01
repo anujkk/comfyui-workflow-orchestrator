@@ -17,6 +17,7 @@ It does not upload images or communicate with ComfyUI.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -170,6 +171,10 @@ def load_prompts(
                 f"Prompt entry at index {index} has a missing or invalid 'id'."
             )
         prompt_id = prompt_id.strip()
+        if prompt_id in {".", ".."} or re.search(r'[<>:"/\\|?*\x00-\x1f]', prompt_id):
+            raise ProductError(
+                f"Prompt ID {prompt_id!r} contains characters that are not allowed."
+            )
 
         if prompt_id in seen_ids:
             raise ProductError(f"Duplicate prompt ID: {prompt_id}")

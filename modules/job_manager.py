@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
+import glob
 import json
 import re
 import secrets
@@ -98,13 +99,13 @@ class JobManager:
         for aspect, (_, suffix) in OUTPUT_NODES.items():
             base = f"{product_id}_{prompt_id}_{suffix}"
             candidates = sorted(
-                directory.glob(f"{base}*.png"),
+                directory.glob(f"{glob.escape(base)}*.png"),
                 key=lambda p: (len(p.name), p.name.casefold()),
             )
             valid = []
             for candidate in candidates:
                 tail = candidate.stem[len(base):] if candidate.stem.startswith(base) else "!"
-                if tail == "" or (tail.startswith("_") and tail[1:].isdigit()):
+                if tail == "" or (tail.startswith("_") and tail[1:].isascii() and tail[1:].isdigit()):
                     if self._is_valid_png(candidate):
                         valid.append(str(candidate.resolve()))
             found[aspect] = valid
@@ -139,8 +140,10 @@ class JobManager:
 
         prompt_directory = Path(job_directory).resolve() / prompt_id
         prompt_directory.mkdir(parents=True, exist_ok=True)
-        before = existing_outputs or self.find_valid_aspect_outputs(
-            prompt_directory, product_id, prompt_id
+        before = (
+            existing_outputs
+            if existing_outputs is not None
+            else self.find_valid_aspect_outputs(prompt_directory, product_id, prompt_id)
         )
         enabled_aspects = {
             aspect for aspect, paths in before.items() if not paths
@@ -242,9 +245,28 @@ class JobManager:
         if not path.is_file():
             raise JobManagerError(f"Cannot resume: job report not found: {path}")
         try:
-            return json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             raise JobManagerError(f"Cannot read job report {path}: {exc}") from exc
+        if not isinstance(data, dict):
+            raise JobManagerError(f"Job report {path} must be a JSON object.")
+        prompts = data.get("prompts", [])
+        if not isinstance(prompts, list) or any(not isinstance(item, dict) for item in prompts):
+            raise JobManagerError(f"Job report {path} has an invalid 'prompts' field.")
+        return data
+
+    @staticmethod
+    def _update_prompt_counts(report: dict[str, Any], selected_ids: set[str]) -> None:
+        selected_entries = [
+            item for item in report.get("prompts", [])
+            if item.get("prompt_id") in selected_ids
+        ]
+        report["completed_prompts"] = sum(
+            item.get("status") == "completed" for item in selected_entries
+        )
+        report["failed_prompts"] = sum(
+            item.get("status") != "completed" for item in selected_entries
+        )
 
     def run_product(
         self,
@@ -298,6 +320,8 @@ class JobManager:
         report["status"] = "running"
         report["prompt_count"] = len(selected)
         report.setdefault("prompts", [])
+        selected_ids = {_safe_component(p.get("id", ""), "prompt id") for p in selected}
+        active_ref: dict[str, str | None] = {"prompt_id": None, "comfyui_prompt_id": None}
         self.save_job_report(job_id, report)
         job_clock = time.monotonic()
 
@@ -339,13 +363,19 @@ class JobManager:
                     if isinstance(previous_comfy_id, str) and previous_comfy_id:
                         try:
                             state = self.comfyui_client.get_prompt_state(previous_comfy_id)
-                        except Exception:
-                            state = "unknown"
+                        except Exception as state_exc:
+                            raise JobManagerError(
+                                f"Could not verify ComfyUI state for existing prompt {previous_comfy_id}; "
+                                f"refusing to submit a duplicate. Check ComfyUI connectivity and resume again. "
+                                f"Details: {state_exc}"
+                            ) from state_exc
                         if state in {"queued", "running"}:
                             print(
                                 f"  Existing ComfyUI prompt is {state}; "
                                 "waiting for it instead of submitting a duplicate."
                             )
+                            active_ref["prompt_id"] = prompt_id
+                            active_ref["comfyui_prompt_id"] = previous_comfy_id
                             try:
                                 history = self.comfyui_client.wait_for_completion(
                                     prompt_id=previous_comfy_id,
@@ -369,25 +399,25 @@ class JobManager:
                                         if x.get("prompt_id") != prompt_id
                                     ]
                                     report["prompts"].append(result)
-                                    report["completed_prompts"] = sum(
-                                        x.get("status") == "completed" for x in report["prompts"]
-                                    )
-                                    report["failed_prompts"] = sum(
-                                        x.get("status") != "completed" for x in report["prompts"]
-                                    )
+                                    self._update_prompt_counts(report, selected_ids)
                                     self.save_job_report(job_id, report)
+                                    active_ref["prompt_id"] = None
+                                    active_ref["comfyui_prompt_id"] = None
                                     continue
                                 disk_outputs = recovered
                             except Exception as exc:
                                 # Do not submit a duplicate if the old request is
-                                # still present in ComfyUI. It may simply have
-                                # exceeded this resume wait's timeout.
+                                # still present in ComfyUI or cannot be verified.
                                 try:
                                     remaining_state = self.comfyui_client.get_prompt_state(
                                         previous_comfy_id
                                     )
-                                except Exception:
-                                    remaining_state = "unknown"
+                                except Exception as state_exc:
+                                    raise JobManagerError(
+                                        f"Could not confirm whether ComfyUI prompt {previous_comfy_id} is "
+                                        f"still active; refusing to submit a duplicate. "
+                                        f"Details: {exc} | State check: {state_exc}"
+                                    ) from exc
                                 if remaining_state in {"queued", "running"}:
                                     raise JobManagerError(
                                         f"ComfyUI prompt {previous_comfy_id} is still "
@@ -398,6 +428,8 @@ class JobManager:
                                 disk_outputs = self.find_valid_aspect_outputs(
                                     prompt_directory, product_id, prompt_id
                                 )
+                            active_ref["prompt_id"] = None
+                            active_ref["comfyui_prompt_id"] = None
 
                     print(f"Processing prompt: {prompt_id}")
                     missing = [
@@ -440,6 +472,8 @@ class JobManager:
                     self.save_job_report(job_id, report)
 
                     def persist_comfyui_prompt_id(comfyui_prompt_id: str) -> None:
+                        active_ref["prompt_id"] = prompt_id
+                        active_ref["comfyui_prompt_id"] = comfyui_prompt_id
                         pending_result["comfyui_prompt_id"] = comfyui_prompt_id
                         pending_result["status"] = "running"
                         pending_result["submitted_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
@@ -462,26 +496,18 @@ class JobManager:
                         existing_outputs=disk_outputs,
                         on_prompt_submitted=persist_comfyui_prompt_id,
                     )
+                    active_ref["prompt_id"] = None
+                    active_ref["comfyui_prompt_id"] = None
 
                 report["prompts"] = [
                     item for item in report["prompts"]
                     if item.get("prompt_id") != prompt_id
                 ]
                 report["prompts"].append(result)
-                report["completed_prompts"] = sum(
-                    item.get("status") == "completed" for item in report["prompts"]
-                )
-                report["failed_prompts"] = sum(
-                    item.get("status") != "completed" for item in report["prompts"]
-                )
+                self._update_prompt_counts(report, selected_ids)
                 self.save_job_report(job_id, report)
 
-            report["completed_prompts"] = sum(
-                item.get("status") == "completed" for item in report["prompts"]
-            )
-            report["failed_prompts"] = sum(
-                item.get("status") != "completed" for item in report["prompts"]
-            )
+            self._update_prompt_counts(report, selected_ids)
             if report["completed_prompts"] == len(selected):
                 report["status"] = "completed"
             elif report["completed_prompts"]:
@@ -491,18 +517,29 @@ class JobManager:
         except KeyboardInterrupt:
             report["status"] = "interrupted"
             report["job_error"] = "Generation interrupted by user (KeyboardInterrupt)."
-            active_prompt = next(
-                (
-                    item for item in reversed(report.get("prompts", []))
-                    if item.get("status") == "running" and item.get("comfyui_prompt_id")
-                ),
-                None,
+            active_prompt = None
+            if active_ref["prompt_id"]:
+                active_prompt = next(
+                    (
+                        item for item in reversed(report.get("prompts", []))
+                        if item.get("prompt_id") == active_ref["prompt_id"]
+                    ),
+                    None,
+                )
+            if active_prompt is None:
+                active_prompt = next(
+                    (
+                        item for item in reversed(report.get("prompts", []))
+                        if item.get("status") == "running" and item.get("comfyui_prompt_id")
+                    ),
+                    None,
+                )
+            cancel_id = active_ref["comfyui_prompt_id"] or (
+                active_prompt.get("comfyui_prompt_id") if active_prompt else None
             )
-            if active_prompt:
+            if active_prompt and cancel_id:
                 try:
-                    cancellation = self.comfyui_client.cancel_queued_prompt(
-                        active_prompt["comfyui_prompt_id"]
-                    )
+                    cancellation = self.comfyui_client.cancel_queued_prompt(cancel_id)
                     active_prompt["cancellation"] = cancellation
                     if cancellation.get("state") == "running":
                         active_prompt["status"] = "interrupted_waiting_for_comfyui"

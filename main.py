@@ -10,6 +10,7 @@ import secrets
 from modules.comfyui_api import ComfyUIClient, ComfyUIError
 from modules.job_manager import JobManager, generate_job_id
 from modules.product import discover_products, load_prompts, load_reference_images
+from modules.workflow import OUTPUT_NODES
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 PRODUCTS_DIRECTORY = PROJECT_ROOT / "products"
@@ -34,7 +35,10 @@ def parse_args():
 
 
 def safe_id(value, field):
-    if not isinstance(value, str) or not value or value in {".", ".."}:
+    if not isinstance(value, str):
+        raise ValueError(f"Invalid {field}: {value!r}")
+    value = value.strip()
+    if not value or value in {".", ".."}:
         raise ValueError(f"Invalid {field}: {value!r}")
     if re.search(r'[<>:"/\\|?*\x00-\x1f]', value):
         raise ValueError(f"Invalid {field}: {value!r}")
@@ -53,15 +57,29 @@ def atomic_save(path, data):
 
 
 def load_batch(batch_id):
+    batch_id = safe_id(batch_id, "batch ID")
     path = batch_path(batch_id)
     if not path.is_file():
         raise FileNotFoundError(f"Batch report not found: {path}")
-    report = json.loads(path.read_text(encoding="utf-8"))
-    if report.get("batch_id") != batch_id or not report.get("products"):
+    try:
+        report = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Cannot read batch report {path}: {exc}") from exc
+    if not isinstance(report, dict):
+        raise ValueError("Invalid batch report: root must be a JSON object.")
+    products = report.get("products")
+    if report.get("batch_id") != batch_id or not isinstance(products, list) or not products:
         raise ValueError("Invalid batch report or batch ID mismatch.")
-    job_ids = [item.get("job_id") for item in report["products"]]
-    if any(not isinstance(value, str) or not value for value in job_ids):
-        raise ValueError("Batch report contains a missing or invalid child job ID.")
+    job_ids = []
+    for index, item in enumerate(products):
+        if not isinstance(item, dict):
+            raise ValueError(f"Batch report product entry at index {index} must be an object.")
+        if "status" in item and item["status"] is not None and not isinstance(item["status"], str):
+            raise ValueError(f"Batch report product entry at index {index} has invalid status.")
+        item["product_id"] = safe_id(item.get("product_id"), f"product ID at index {index}")
+        job_id = safe_id(item.get("job_id"), f"child job ID at index {index}")
+        item["job_id"] = job_id
+        job_ids.append(job_id)
     if len(job_ids) != len(set(job_ids)):
         raise ValueError(
             "Batch report contains duplicate child job IDs. "
@@ -70,14 +88,60 @@ def load_batch(batch_id):
     return report
 
 
+def _read_child_report(child_path):
+    try:
+        data = json.loads(child_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Cannot read child job report {child_path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"Child job report {child_path} must be a JSON object.")
+    return data
+
+
+def _sync_child_counts(item, child_path):
+    if not child_path.is_file():
+        return
+    try:
+        child = _read_child_report(child_path)
+    except ValueError:
+        return
+    for field in ("completed_prompts", "prompt_count"):
+        value = child.get(field)
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            item[field] = value
+
+
+def _all_child_outputs_valid(manager, product_id, job_id, child_report):
+    if child_report.get("status") != "completed":
+        return False
+    if child_report.get("product_id") != product_id:
+        return False
+    prompts = child_report.get("prompts")
+    if not isinstance(prompts, list) or not prompts:
+        return False
+    expected_count = child_report.get("prompt_count")
+    if isinstance(expected_count, int) and not isinstance(expected_count, bool):
+        if len(prompts) < expected_count:
+            return False
+    job_dir = PRODUCTS_DIRECTORY / product_id / "output" / job_id
+    if not job_dir.is_dir():
+        return False
+    for entry in prompts:
+        if not isinstance(entry, dict) or entry.get("status") != "completed":
+            return False
+        prompt_id = safe_id(entry.get("prompt_id"), "prompt ID")
+        found = manager.find_valid_aspect_outputs(job_dir / prompt_id, product_id, prompt_id)
+        if not all(found.get(aspect) for aspect in OUTPUT_NODES):
+            return False
+    return True
+
+
 def prepare_product(product_id):
     refs = load_reference_images(PRODUCTS_DIRECTORY, product_id)
     all_prompts = load_prompts(
         products_directory=PRODUCTS_DIRECTORY, product_id=product_id, enabled_only=True
     )
     prompts = all_prompts[:MAX_PROMPTS_PER_PRODUCT]
-    if not prompts:
-        raise RuntimeError(f"No enabled prompts found for {product_id}.")
     return refs, all_prompts, prompts
 
 
@@ -157,27 +221,31 @@ def run_batch(args, manager):
         print(f"Resuming batch: {report['batch_id']}")
 
     for index, item in enumerate(report["products"], 1):
-        product_id = safe_id(item["product_id"], "product ID")
-        job_id = safe_id(item["job_id"], "job ID")
-        child_path = PROJECT_ROOT / "logs" / "jobs" / job_id / "job_report.json"
-
-        if item.get("status") == "completed" and child_path.is_file():
-            child = json.loads(child_path.read_text(encoding="utf-8"))
-            if child.get("status") == "completed":
-                print(f"Skipping completed product: {product_id}")
-                continue
-        item["status"] = "running"
-        item["started_at"] = item.get("started_at") or datetime.now().astimezone().isoformat(timespec="seconds")
-        item["error"] = None
-        update_batch_status(report)
-        atomic_save(batch_path(report["batch_id"]), report)
-
-        print(f"\nPRODUCT {index}/{len(report['products'])}: {product_id}")
+        skipped = False
+        child_path = None
+        product_id = str(item.get("product_id", "<unknown>"))
         try:
+            product_id = safe_id(item.get("product_id"), "product ID")
+            job_id = safe_id(item.get("job_id"), "job ID")
+            child_path = PROJECT_ROOT / "logs" / "jobs" / job_id / "job_report.json"
+
+            child = _read_child_report(child_path) if child_path.is_file() else None
+            if child is not None and item.get("status") == "completed":
+                if _all_child_outputs_valid(manager, product_id, job_id, child):
+                    print(f"Skipping completed product: {product_id}")
+                    skipped = True
+                    continue
+
+            item["status"] = "running"
+            item["started_at"] = item.get("started_at") or datetime.now().astimezone().isoformat(timespec="seconds")
+            item["error"] = None
+            update_batch_status(report)
+            atomic_save(batch_path(report["batch_id"]), report)
+
+            print(f"\nPRODUCT {index}/{len(report['products'])}: {product_id}")
             refs, all_prompts, prompts = prepare_product(product_id)
             print(f"Reference images: {len(refs)}; enabled prompts: {len(all_prompts)}; selected: {len(prompts)}")
-            if child_path.is_file():
-                child = json.loads(child_path.read_text(encoding="utf-8"))
+            if child is not None:
                 if child.get("product_id") != product_id:
                     raise ValueError(f"Job {job_id} belongs to another product.")
                 result = manager.run_product(
@@ -197,18 +265,23 @@ def run_batch(args, manager):
             if item["status"] != "completed" and not item["error"]:
                 item["error"] = "Product job did not complete successfully."
         except KeyboardInterrupt:
+            if child_path is not None:
+                _sync_child_counts(item, child_path)
             item["status"] = "interrupted"
             item["error"] = "Batch interrupted by user (KeyboardInterrupt)."
             print(f"\nInterrupted while processing {product_id}.")
             raise
         except Exception as exc:
+            if child_path is not None:
+                _sync_child_counts(item, child_path)
             item["status"] = "failed"
             item["error"] = f"{type(exc).__name__}: {exc}"
             print(f"Product error: {item['error']}")
         finally:
-            item["finished_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
-            update_batch_status(report)
-            atomic_save(batch_path(report["batch_id"]), report)
+            if not skipped:
+                item["finished_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
+                update_batch_status(report)
+                atomic_save(batch_path(report["batch_id"]), report)
 
     update_batch_status(report)
     report["finished_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
@@ -230,6 +303,8 @@ def main():
         raise ValueError("--resume requires --product and cannot be used with batch mode.")
     if args.resume_batch and args.product:
         raise ValueError("--resume-batch cannot be combined with --product.")
+    if args.poll_interval <= 0 or args.timeout <= 0:
+        raise ValueError("--poll-interval and --timeout must be greater than zero.")
 
     if args.batch or args.resume_batch:
         with ComfyUIClient(server_url=args.server) as client:

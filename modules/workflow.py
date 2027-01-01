@@ -86,9 +86,9 @@ def inject_workflow_data(
     If seed is omitted, a cryptographically strong random 64-bit seed is generated.
     The selected seed is also stored in the injected KSampler nodes.
 
-    enabled_aspects controls which Pixaroma save nodes write files. All
-    generation branches remain in the graph; completed aspects are prevented
-    from saving again, avoiding duplicate files while missing aspects rerun.
+    enabled_aspects controls which Pixaroma save nodes remain in the graph.
+    Unused sink nodes are removed so ComfyUI skips completed aspect branches
+    while missing aspects rerun.
     """
     if not isinstance(workflow, dict):
         raise TypeError("workflow must be a dictionary.")
@@ -105,6 +105,8 @@ def inject_workflow_data(
 
     if enabled_aspects is None:
         enabled_aspects = set(OUTPUT_NODES)
+    if not enabled_aspects:
+        raise ValueError("enabled_aspects must contain at least one aspect.")
     unknown = set(enabled_aspects) - set(OUTPUT_NODES)
     if unknown:
         raise ValueError(f"Unknown output aspect(s): {', '.join(sorted(unknown))}")
@@ -167,7 +169,15 @@ def validate_workflow(workflow: dict, enabled_aspects: set[str] | None = None) -
     prompt = _require_node(workflow, PROMPT_NODE_ID, "text")["text"]
     if not isinstance(prompt, str) or not prompt.strip():
         raise WorkflowError("Injected prompt is empty.")
+    for sampler_node_id in SAMPLER_NODE_IDS:
+        seed = _require_node(workflow, sampler_node_id, "seed")["seed"]
+        if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed < 2**64:
+            raise WorkflowError(
+                f"Seed on sampler node {sampler_node_id!r} is invalid: {seed!r}"
+            )
     aspects_to_validate = set(OUTPUT_NODES) if enabled_aspects is None else enabled_aspects
+    if not aspects_to_validate:
+        raise WorkflowError("Workflow must enable at least one output aspect.")
     for aspect in aspects_to_validate:
         node_id, _ = OUTPUT_NODES[aspect]
         raw = _require_node(workflow, node_id, "SaveImageState")["SaveImageState"]
@@ -177,9 +187,13 @@ def validate_workflow(workflow: dict, enabled_aspects: set[str] | None = None) -
             raise WorkflowError(
                 f"SaveImageState for {aspect} (node {node_id}) is invalid."
             ) from exc
+        if not isinstance(state, dict):
+            raise WorkflowError(
+                f"SaveImageState for {aspect} (node {node_id}) must decode to an object."
+            )
         if not state.get("folder") or not state.get("pattern"):
             raise WorkflowError(f"Output folder/pattern for {aspect} is empty.")
-        if state.get("saveOnRun") is False:
+        if state.get("saveOnRun") is not True:
             raise WorkflowError(f"Save node for enabled aspect {aspect} is disabled.")
 
 

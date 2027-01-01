@@ -103,6 +103,11 @@ class ComfyUIClient:
                 f"ComfyUI returned invalid JSON while uploading {path.name}."
             ) from exc
 
+        if not isinstance(result, dict):
+            raise ComfyUIError(
+                f"ComfyUI returned a non-object upload response for {path.name}."
+            )
+
         filename = result.get("name")
         returned_subfolder = result.get("subfolder", subfolder)
 
@@ -170,6 +175,11 @@ class ComfyUIClient:
             raise ComfyUIError(
                 "ComfyUI returned invalid JSON when submitting the workflow."
             ) from exc
+
+        if not isinstance(result, dict):
+            raise ComfyUIError(
+                "ComfyUI returned a non-object response when submitting the workflow."
+            )
 
         prompt_id = result.get("prompt_id")
         if not isinstance(prompt_id, str) or not prompt_id:
@@ -284,6 +294,11 @@ class ComfyUIClient:
             raise ComfyUIError(
                 f"ComfyUI returned invalid history JSON for {prompt_id}."
             ) from exc
+
+        if not isinstance(result, dict):
+            raise ComfyUIError(
+                f"ComfyUI returned a non-object history response for {prompt_id}."
+            )
 
         record = result.get(prompt_id)
         return record if isinstance(record, dict) else None

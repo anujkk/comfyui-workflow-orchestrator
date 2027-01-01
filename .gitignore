@@ -40,3 +40,6 @@ Thumbs.db
 !examples/
 !examples/sample-reports/
 !examples/sample-reports/*.json
+
+# Archived local notes and handover docs
+archive/

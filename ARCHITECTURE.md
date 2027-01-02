@@ -2,300 +2,124 @@
 
 ## Overview
 
-ComfyUI Workflow Orchestrator is a Python application that automates product advertising image generation through ComfyUI's HTTP API.
+ComfyUI Workflow Orchestrator is a task-specific Python application that automates product-advertising image generation using a pinned FLUX.2 Klein 4B ComfyUI API workflow.
 
-The application separates product configuration, workflow preparation, API communication, and job orchestration into independent modules.
-
-It supports single-product execution, multi-product batch processing, persistent job reports, and recovery of interrupted generation jobs.
+Product configuration, workflow injection, filesystem validation, backend transport, and job orchestration are separated into focused modules. The same orchestrator drives both **local ComfyUI** (`--backend local`, default) and **Modal serverless GPU** (`--backend modal`) execution without duplicating business or recovery logic.
 
 ## System Architecture
 
 ```mermaid
 flowchart TD
-    A[CLI / main.py]
+    CLI["CLI / main.py"] --> PROD["modules/product.py"]
+    CLI --> JM["modules/job_manager.py"]
+    JM --> FU["modules/file_utils.py"]
+    JM --> WF["modules/workflow.py"]
 
-    A --> B[Product Configuration]
-    A --> C[Job Manager]
+    JM -->|"backend = local"| LOCAL["modules/comfyui_api.py"]
+    LOCAL -->|"HTTP /upload, /prompt, /queue, /history"| LCUI["Local ComfyUI Server"]
 
-    B --> D[product.py]
+    JM -->|"backend = modal"| MB["modules/modal_backend.py"]
+    MB -->|"Authenticated RPC: spawn() / FunctionCall.from_id()"| WORKER["modal_app/app.py<br/>ComfyUIWorker (A10 GPU)"]
+    WORKER -->|"Loopback HTTP"| RCUI["Container ComfyUI<br/>(127.0.0.1:8188)"]
+    VOL["Modal Volume v2<br/>(comfyui-flux2-klein-models)"] -.->|"Mounted /models"| RCUI
 
-    C --> E[workflow.py]
-    C --> F[comfyui_api.py]
+    LCUI --> DISK["Local Output PNGs"]
+    WORKER -->|"Validated PNG bytes"| MB
+    MB -->|"Atomic write"| DISK
 
-    D --> C
-    E --> G[ComfyUI API Workflow]
-    F --> H[ComfyUI Server]
-    G --> F
-
-    H --> I[Generated Images]
-    C --> J[Job Reports]
-    A --> K[Batch Reports]
+    JM --> JREP["logs/jobs/JOB_ID/job_report.json"]
+    CLI --> BREP["logs/batches/BATCH_ID/batch_report.json"]
 ```
 
 ## Module Responsibilities
 
-### main.py — Application Entry Point
+### `main.py` — Application Entry Point
+- Parses CLI arguments (`--product`, `--batch`, `--resume-batch`, `--resume`, `--backend`, `--server`, `--modal-gpu`, `--poll-interval`, `--timeout`).
+- Validates backend-specific flags (`--server` only with `local`, `--modal-gpu` only with `modal`) and positive polling/timeout values upfront.
+- Manages parent batch creation, strict batch report validation (`load_batch()`), backend mismatch checks, per-product error isolation (`run_batch()`), and disk-verified skipping of completed products.
+- Enforces `MAX_PRODUCTS = 2` and `MAX_PROMPTS_PER_PRODUCT = 2`.
 
-Responsible for:
+### `modules/product.py` — Product Configuration
+- Discovers product directories safely (rejects path traversal and hidden folders).
+- Validates the four mandatory reference image filenames (`front`, `three_quarter`, `back`, `side`).
+- Loads and validates `prompts.json`, including filesystem-safe prompt IDs, duplicate detection, and `enabled` filtering.
 
-- Parsing command-line arguments.
-- Selecting single-product, batch, or batch-resume execution.
-- Discovering products and preparing their inputs.
-- Creating unique batch and child job IDs.
-- Managing parent batch reports.
-- Coordinating product execution through `JobManager`.
-- Handling application-level exceptions and keyboard interruption.
+### `modules/workflow.py` — Workflow Preparation
+- Loads and deep-copies the API-format workflow JSON without mutating the source dict.
+- Injects uploaded reference image names, prompt text, a shared 64-bit seed across all three KSampler nodes, and output folder/pattern settings.
+- Removes unused `PixaromaSaveImage` sink nodes so ComfyUI skips already-completed aspect-ratio branches.
+- Validates required nodes, sampler seeds, non-empty `enabled_aspects`, and `SaveImageState` JSON structure (`saveOnRun is True`).
 
-Supported execution modes:
+### `modules/file_utils.py` — Shared Persistence & PNG Validation
+- `atomic_write_json()`: writes JSON to a sibling `.tmp` file and atomically replaces the target path (shared by `main.py` and `modules/job_manager.py`).
+- `is_valid_png_file()` / `is_valid_png_bytes()`: streaming stdlib validator verifying the 8-byte PNG signature, `IHDR` (first chunk, length 13) → `IDAT` → `IEND` (final chunk, length 0), per-chunk CRC-32 checksums, and absence of trailing garbage bytes. Reused by `job_manager.py`, `modal_backend.py`, and `modal_app/app.py`.
 
-- Single product generation.
-- New batch processing.
-- Resuming an existing product job.
-- Resuming an existing batch.
+### `modules/comfyui_api.py` — Local ComfyUI HTTP Client
+- Wraps `requests.Session` for `/system_stats`, `/upload/image`, `/prompt`, `/queue`, and `/history/{prompt_id}`.
+- Validates JSON responses are objects before accessing fields.
+- Cancels only specific pending prompts via `POST /queue {"delete": [prompt_id]}`. Deliberately avoids global `/interrupt` so unrelated ComfyUI work is never disrupted.
 
-Batch execution currently supports up to two products and two enabled prompts per product.
+### `modules/modal_backend.py` — Modal Client Adapter
+- Lazy-imports `modal` so local installs and CI remain Modal-free.
+- Connects to the deployed `comfyui-flux2-klein-worker` / `ComfyUIWorker` (supporting optional `--modal-gpu` override via `with_options()`).
+- Uses `spawn()` (returning `fc-...` immediately) rather than blocking `.remote()`.
+- Distinguishes `"completed"`, `"running"`, and terminal `"failed"` states from transient transport errors (which raise `ModalBackendError` so callers never submit duplicate jobs).
+- Atomically validates and saves returned PNG bytes to the standard local output directory.
 
-### modules/product.py — Product Configuration
+### `modal_app/app.py` — Deployed Modal Worker
+- Self-contained Modal App (`min_containers=0`, `max_containers=1`, `scaledown_window=120`, `timeout=900`, default GPU `A10`).
+- Container image pinned to `Comfy-Org/ComfyUI` (`934c2c68a64adcc0e4b7dce23a1fb3f203704556`) and `pixaroma/ComfyUI-Pixaroma` (`f1de92aa856cd050afcae1d8f5693a0c6248134c`).
+- Uses `PurePosixPath` for all Linux container paths so Windows hosts never inject backslashes into remote build commands.
+- Mounts Modal Volume v2 (`comfyui-flux2-klein-models`) at `/models` and symlinks `diffusion_models`, `vae`, and `clip` into `/root/ComfyUI/models/`.
+- Writes outputs under `/root/ComfyUI/output/jobs/<job_id>/<prompt_id>/<run_id>` so `PixaromaSaveImage` permits saving without enabling `allow_any`.
+- Returns validated PNG bytes, `comfyui_prompt_id`, workflow snapshot, timings, `nvidia-smi` VRAM usage, and estimated GPU cost, then removes temporary run files in `finally:`.
 
-Responsible for product discovery and input validation.
+### `modules/job_manager.py` — Job Orchestration & Recovery
+- Coordinates single-product jobs across both `local` and `modal` backends.
+- Treats valid CRC-checked PNG files on disk as authoritative before deciding whether to skip or regenerate a prompt.
+- Validates backend ownership (`job_report.json["backend"]`, defaulting to `"local"` for older reports) on resume.
+- Computes `completed_prompts` / `failed_prompts` strictly against currently selected prompt IDs.
+- Persists prompt seeds before submission and persists execution IDs immediately after submission (`comfyui_prompt_id` for local, `modal_call_id` for Modal).
 
-Main operations:
-
-- Discover product directories.
-- Validate product directory paths.
-- Locate the four required reference images.
-- Load and validate `prompts.json`.
-- Filter enabled prompts.
-
-Expected product structure:
-
-```text
-products/
-└── product_001/
-    ├── images/
-    │   ├── product_001_front.png
-    │   ├── product_001_three_quarter.png
-    │   ├── product_001_back.png
-    │   └── product_001_side.png
-    ├── prompts.json
-    └── output/
-```
-
-This module does not upload images or communicate with ComfyUI.
-
-### modules/workflow.py — Workflow Preparation
-
-Responsible for loading, modifying, and validating ComfyUI API-format workflows.
-
-Main operations:
-
-- Load the base workflow JSON.
-- Inject uploaded reference image filenames.
-- Inject the generation prompt.
-- Apply a shared seed to all configured KSampler nodes.
-- Configure output directories and filenames.
-- Enable or remove selected output branches.
-- Validate the resulting workflow.
-- Save workflow snapshots for execution records.
-
-The current workflow supports three output aspect ratios:
-
-- 1:1
-- 4:5
-- 9:16
-
-Completed aspect-ratio branches can be excluded from subsequent executions so that only missing outputs are regenerated.
-
-### modules/comfyui_api.py — ComfyUI API Client
-
-Responsible for HTTP communication with the ComfyUI server.
-
-Main operations:
-
-- Check server connectivity.
-- Upload product reference images.
-- Submit API-format workflows.
-- Inspect running and pending queue entries.
-- Retrieve execution history.
-- Wait for workflow completion.
-- Remove specific pending prompts when cancellation is required.
-
-The client tracks prompt IDs submitted by its own instance.
-
-It deliberately avoids ComfyUI's global interrupt endpoint. Running work is not globally interrupted, protecting unrelated ComfyUI executions.
-
-### modules/job_manager.py — Job Orchestration
-
-Responsible for coordinating individual product jobs and prompt execution.
-
-Main operations:
-
-- Create unique job directories.
-- Upload reference images.
-- Load the base workflow.
-- Generate and persist prompt seeds.
-- Inject workflow data for each prompt.
-- Submit workflows to ComfyUI.
-- Track execution status and duration.
-- Validate generated PNG files.
-- Persist job reports.
-- Resume interrupted jobs.
-
-Each prompt produces outputs for the configured aspect ratios.
-
-Output files are validated using their PNG signature and file size rather than relying only on ComfyUI execution status.
-
-## Execution Flow
-
-### Single Product Execution
+## Recovery & Interruption Flow
 
 ```mermaid
 flowchart TD
-    A[Start Application] --> B[Load Product Configuration]
-    B --> C[Validate Reference Images and Prompts]
-    C --> D[Connect to ComfyUI]
-    D --> E[Create Job]
-    E --> F[Upload Reference Images]
-    F --> G[Load Base Workflow]
-    G --> H[Process Enabled Prompt]
-    H --> I[Inject Prompt, Images and Seed]
-    I --> J[Submit Workflow]
-    J --> K[Wait for Completion]
-    K --> L[Validate PNG Outputs]
-    L --> M{All Outputs Valid?}
-    M -->|Yes| N[Mark Prompt Completed]
-    M -->|No| O[Record Failure]
-    N --> P{More Prompts?}
-    O --> P
-    P -->|Yes| H
-    P -->|No| Q[Save Final Job Report]
+    A["Check valid CRC-checked PNGs on disk"] --> B{"All 3 aspects valid?"}
+    B -->|Yes| C["Skip prompt"]
+    B -->|No| D{"Recorded execution ID?<br/>(comfyui_prompt_id / modal_call_id)"}
+    D -->|Yes| E["Inspect remote/queue state"]
+    E -->|"Completed"| F["Retrieve/validate outputs"]
+    E -->|"Queued / Running"| G["Wait instead of submitting duplicate"]
+    E -->|"Transient API error"| H["Fail safely (refuse duplicate submit)"]
+    E -->|"Expired / Gone"| I["Regenerate missing aspects with persisted seed"]
+    D -->|No| I
+    I --> J["Save seed -> submit -> persist ID -> wait -> validate PNGs"]
 ```
 
-### Batch Execution
+- **Local `Ctrl+C`:** Marks job `"interrupted"`, inspects the active prompt (even during resume waits), removes it only if pending in `/queue`, and leaves running work untouched.
+- **Modal `Ctrl+C`:** Marks job `"interrupted"` and preserves `modal_call_id` (`status: "interrupted_waiting_for_modal"`). Running `--resume JOB_ID --backend modal` reconnects via `FunctionCall.from_id()` to retrieve finished PNGs without paying twice.
 
-A batch consists of a parent batch report and individual product jobs.
-
-1. Discover available product directories.
-2. Select up to the configured product limit.
-3. Create a unique parent batch ID.
-4. Assign a unique child job ID to each product.
-5. Persist the initial batch report.
-6. Execute each product through `JobManager`.
-7. Update the parent report after each product.
-8. Finalise the batch status and report.
-
-Each child job maintains its own job report and output directory.
-
-## Job Persistence
-
-Job reports are stored under:
+## Output & Report Organization
 
 ```text
-logs/
-└── jobs/
-    └── JOB_ID/
-        ├── job_report.json
-        └── prompt_001_workflow.json
+products/<product_id>/output/<JOB_ID>/<prompt_id>/
+    <product_id>_<prompt_id>_1x1.png
+    <product_id>_<prompt_id>_4x5.png
+    <product_id>_<prompt_id>_9x16.png
+
+logs/jobs/<JOB_ID>/
+    job_report.json
+    <prompt_id>_workflow.json
+
+logs/batches/<BATCH_ID>/
+    batch_report.json
 ```
 
-Batch reports are stored under:
-
-```text
-logs/
-└── batches/
-    └── BATCH_ID/
-        └── batch_report.json
-```
-
-Reports contain execution metadata, prompt statuses, seeds, ComfyUI prompt IDs, output paths, and error information.
-
-Job and batch reports are written through temporary files and replaced into their final paths to reduce the risk of incomplete report files.
-
-## Interruption and Recovery
-
-Recovery uses both persisted job reports and the actual output files on disk.
-
-### Existing Output Validation
-
-For each prompt, the orchestrator checks the expected output files for all configured aspect ratios.
-
-A file is considered valid when:
-
-- Its filename matches the expected product, prompt, and aspect-ratio pattern.
-- Any collision suffix follows the supported numeric format.
-- Its file size is at least 32 bytes.
-- Its PNG signature is valid.
-
-The presence of a completed status in a previous report alone is not sufficient to skip generation.
-
-### Partial Output Recovery
-
-If some aspect-ratio outputs already exist, the orchestrator preserves them and generates only the missing outputs.
-
-Completed output branches are removed from the injected workflow, preventing unnecessary regeneration.
-
-### Seed Persistence
-
-The prompt seed is saved before submitting the workflow to ComfyUI.
-
-When a job is resumed, the existing seed is reused, preserving the generation seed for the missing outputs.
-
-### ComfyUI Execution Recovery
-
-If the previous Python process stopped while a ComfyUI prompt was still queued or running, the orchestrator checks its recorded ComfyUI prompt ID.
-
-When the prompt is still active, the orchestrator waits for that execution instead of submitting a duplicate.
-
-After completion, it validates the resulting files and updates the job report.
-
-### Safe Interruption
-
-When Ctrl+C is received:
-
-- The job is marked as interrupted.
-- The active ComfyUI prompt is inspected.
-- A specific pending prompt can be removed from the queue.
-- A running prompt is allowed to continue.
-- The global ComfyUI interrupt endpoint is not called.
-- Execution metadata is persisted for a subsequent resume.
-
-This protects unrelated ComfyUI queue activity.
-
-## Output Organization
-
-Generated files are organised by product, job, and prompt:
-
-```text
-products/
-└── product_001/
-    └── output/
-        └── JOB_ID/
-            ├── prompt_001/
-            │   ├── product_001_prompt_001_1x1.png
-            │   ├── product_001_prompt_001_4x5.png
-            │   └── product_001_prompt_001_9x16.png
-            └── prompt_002/
-                ├── product_001_prompt_002_1x1.png
-                ├── product_001_prompt_002_4x5.png
-                └── product_001_prompt_002_9x16.png
-```
-
-Actual filenames may include numeric collision suffixes.
-
-## Design Considerations
-
-- **Separation of responsibilities:** Product configuration, workflow manipulation, API communication, and job orchestration are handled by separate modules.
-- **Persistent execution state:** Job and batch reports allow execution to be resumed across application restarts.
-- **Disk-based recovery:** Actual output files are validated before deciding whether generation can be skipped.
-- **Duplicate prevention:** Previously submitted ComfyUI prompts are checked before a resumed job submits another workflow.
-- **Queue isolation:** Cancellation targets individual pending prompts instead of interrupting the entire ComfyUI server.
-- **Reproducibility:** Prompt seeds are persisted and reused during recovery.
-- **Selective execution:** Only missing aspect-ratio outputs need to be regenerated.
+See sanitized example reports in `examples/sample-reports/`.
 
 ## Current Scope
 
-The current implementation is designed for local ComfyUI execution through its HTTP API.
-
-It uses JSON-based product configurations, JSON job reports, and filesystem-based output validation.
-
-Batch processing is currently limited to two products and two enabled prompts per product.
+- Deliberately task-specific to the four-view product-advertising workflow (no generic workflow plugin framework).
+- Batch limits remain `MAX_PRODUCTS = 2` and `MAX_PROMPTS_PER_PRODUCT = 2`.
+- Automated tests (`tests/`, `81` tests) run on GitHub Actions across Python `3.10`, `3.11`, and `3.12` using mocked HTTP and Modal interfaces.

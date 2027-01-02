@@ -1,0 +1,100 @@
+{
+  "job_id": "JOB_20270102_000000_000001_EXAMP1",
+  "product_id": "product_001",
+  "backend": "modal",
+  "modal_app": "comfyui-flux2-klein-worker",
+  "status": "completed",
+  "started_at": "2027-01-02T12:00:01+05:30",
+  "finished_at": "2027-01-02T12:02:21+05:30",
+  "job_directory": "products/product_001/output/JOB_20270102_000000_000001_EXAMP1",
+  "prompt_count": 2,
+  "completed_prompts": 2,
+  "failed_prompts": 0,
+  "last_run_duration_seconds": 140.47,
+  "prompts": [
+    {
+      "product_id": "product_001",
+      "job_id": "JOB_20270102_000000_000001_EXAMP1",
+      "prompt_id": "prompt_001",
+      "prompt_name": "Minimalist Studio",
+      "status": "completed",
+      "seed": 1234567890123456789,
+      "modal_call_id": "fc-EXAMPLE0000000000000001",
+      "comfyui_prompt_id": "00000000-0000-0000-0000-000000000001",
+      "enabled_aspects_this_run": ["1x1", "4x5", "9x16"],
+      "aspect_status": {
+        "1x1": "completed",
+        "4x5": "completed",
+        "9x16": "completed"
+      },
+      "outputs_by_aspect": {
+        "1x1": ["products/product_001/output/JOB_20270102_000000_000001_EXAMP1/prompt_001/product_001_prompt_001_1x1.png"],
+        "4x5": ["products/product_001/output/JOB_20270102_000000_000001_EXAMP1/prompt_001/product_001_prompt_001_4x5.png"],
+        "9x16": ["products/product_001/output/JOB_20270102_000000_000001_EXAMP1/prompt_001/product_001_prompt_001_9x16.png"]
+      },
+      "remote_timings": {
+        "cold_start_seconds": 9.27,
+        "upload_seconds": 0.01,
+        "generation_seconds": 57.31,
+        "total_method_seconds": 57.36
+      },
+      "vram": {
+        "after": {
+          "gpu_name": "NVIDIA A10",
+          "memory_used_mb": 9843,
+          "memory_total_mb": 23028
+        }
+      },
+      "estimated_gpu_cost_usd": {
+        "gpu_tier": "A10",
+        "rate_per_second_usd": 0.000275,
+        "method_only": 0.015774,
+        "including_cold_start_if_first": 0.018323
+      },
+      "duration_seconds": 81.0,
+      "error": null
+    },
+    {
+      "product_id": "product_001",
+      "job_id": "JOB_20270102_000000_000001_EXAMP1",
+      "prompt_id": "prompt_002",
+      "prompt_name": "Lifestyle Setting",
+      "status": "completed",
+      "seed": 9876543210987654321,
+      "modal_call_id": "fc-EXAMPLE0000000000000002",
+      "comfyui_prompt_id": "00000000-0000-0000-0000-000000000002",
+      "enabled_aspects_this_run": ["1x1", "4x5", "9x16"],
+      "aspect_status": {
+        "1x1": "completed",
+        "4x5": "completed",
+        "9x16": "completed"
+      },
+      "outputs_by_aspect": {
+        "1x1": ["products/product_001/output/JOB_20270102_000000_000001_EXAMP1/prompt_002/product_001_prompt_002_1x1.png"],
+        "4x5": ["products/product_001/output/JOB_20270102_000000_000001_EXAMP1/prompt_002/product_001_prompt_002_4x5.png"],
+        "9x16": ["products/product_001/output/JOB_20270102_000000_000001_EXAMP1/prompt_002/product_001_prompt_002_9x16.png"]
+      },
+      "remote_timings": {
+        "cold_start_seconds": 0.0,
+        "upload_seconds": 0.01,
+        "generation_seconds": 52.08,
+        "total_method_seconds": 52.13
+      },
+      "vram": {
+        "after": {
+          "gpu_name": "NVIDIA A10",
+          "memory_used_mb": 9843,
+          "memory_total_mb": 23028
+        }
+      },
+      "estimated_gpu_cost_usd": {
+        "gpu_tier": "A10",
+        "rate_per_second_usd": 0.000275,
+        "method_only": 0.014336,
+        "including_cold_start_if_first": 0.014336
+      },
+      "duration_seconds": 59.47,
+      "error": null
+    }
+  ]
+}

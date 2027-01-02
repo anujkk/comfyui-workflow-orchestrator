@@ -8,7 +8,9 @@ import sys
 import secrets
 
 from modules.comfyui_api import ComfyUIClient, ComfyUIError
+from modules.file_utils import atomic_write_json
 from modules.job_manager import JobManager, generate_job_id
+from modules.modal_backend import ModalBackend
 from modules.product import discover_products, load_prompts, load_reference_images
 from modules.workflow import OUTPUT_NODES
 
@@ -27,7 +29,22 @@ def parse_args():
     modes.add_argument("--product", help="Process one named product (default: product_001).")
     modes.add_argument("--batch", action="store_true", help="Create a new batch of up to two products.")
     modes.add_argument("--resume-batch", metavar="BATCH_ID", help="Resume an existing parent batch.")
-    parser.add_argument("--server", default=DEFAULT_COMFYUI_SERVER)
+    parser.add_argument(
+        "--backend",
+        choices=("local", "modal"),
+        default="local",
+        help="Execution backend (default: local).",
+    )
+    parser.add_argument(
+        "--server",
+        default=None,
+        help=f"ComfyUI server address for --backend local (default: {DEFAULT_COMFYUI_SERVER}).",
+    )
+    parser.add_argument(
+        "--modal-gpu",
+        default=None,
+        help="Override GPU type for --backend modal (default: A10).",
+    )
     parser.add_argument("--poll-interval", type=float, default=2)
     parser.add_argument("--timeout", type=float, default=3600)
     parser.add_argument("--resume", metavar="JOB_ID", help="Resume one product job; requires --product.")
@@ -50,10 +67,7 @@ def batch_path(batch_id):
 
 
 def atomic_save(path, data):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_suffix(path.suffix + ".tmp")
-    temp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-    temp.replace(path)
+    atomic_write_json(path, data)
 
 
 def load_batch(batch_id):
@@ -67,6 +81,9 @@ def load_batch(batch_id):
         raise ValueError(f"Cannot read batch report {path}: {exc}") from exc
     if not isinstance(report, dict):
         raise ValueError("Invalid batch report: root must be a JSON object.")
+    backend = report.get("backend", "local")
+    if backend not in {"local", "modal"}:
+        raise ValueError(f"Invalid batch backend: {backend!r}")
     products = report.get("products")
     if report.get("batch_id") != batch_id or not isinstance(products, list) or not products:
         raise ValueError("Invalid batch report or batch ID mismatch.")
@@ -178,7 +195,7 @@ def _new_batch_products(product_ids):
     return products
 
 
-def new_batch():
+def new_batch(backend="local"):
     product_ids = discover_products(PRODUCTS_DIRECTORY)[:MAX_PRODUCTS]
     if not product_ids:
         raise RuntimeError(f"No product folders found in {PRODUCTS_DIRECTORY}")
@@ -187,6 +204,7 @@ def new_batch():
     now = datetime.now().astimezone().isoformat(timespec="seconds")
     return {
         "batch_id": batch_id,
+        "backend": backend,
         "status": "pending",
         "created_at": now,
         "updated_at": now,
@@ -212,13 +230,20 @@ def update_batch_status(report):
 
 
 def run_batch(args, manager):
+    requested_backend = getattr(args, "backend", "local")
     if args.batch:
-        report = new_batch()
+        report = new_batch(backend=requested_backend)
         atomic_save(batch_path(report["batch_id"]), report)
-        print(f"Created batch: {report['batch_id']}")
+        print(f"Created batch: {report['batch_id']} (backend: {requested_backend})")
     else:
         report = load_batch(args.resume_batch)
-        print(f"Resuming batch: {report['batch_id']}")
+        existing_backend = report.get("backend", "local")
+        if existing_backend != requested_backend:
+            raise ValueError(
+                f"Batch {report['batch_id']} uses backend {existing_backend!r}, "
+                f"not {requested_backend!r}."
+            )
+        print(f"Resuming batch: {report['batch_id']} (backend: {existing_backend})")
 
     for index, item in enumerate(report["products"], 1):
         skipped = False
@@ -305,11 +330,36 @@ def main():
         raise ValueError("--resume-batch cannot be combined with --product.")
     if args.poll_interval <= 0 or args.timeout <= 0:
         raise ValueError("--poll-interval and --timeout must be greater than zero.")
+    if args.backend == "modal" and args.server is not None:
+        raise ValueError("--server cannot be used with --backend modal.")
+    if args.backend == "local" and args.modal_gpu is not None:
+        raise ValueError("--modal-gpu requires --backend modal.")
+
+    if args.backend == "modal":
+        modal_backend = ModalBackend(gpu=args.modal_gpu)
+        manager = JobManager(
+            project_root=PROJECT_ROOT, products_directory=PRODUCTS_DIRECTORY,
+            workflow_path=WORKFLOW_PATH, comfyui_client=None,
+            poll_interval=args.poll_interval, timeout=args.timeout,
+            backend="modal", modal_backend=modal_backend,
+        )
+        if args.batch or args.resume_batch:
+            return run_batch(args, manager)
+        product_id = args.product or "product_001"
+        refs, all_prompts, prompts = prepare_product(product_id)
+        result = manager.run_product(
+            product_id=product_id, reference_images=refs, prompts=prompts,
+            enabled_only=True, resume_job_id=args.resume,
+        )
+        print_product_report(result)
+        return 0 if result.get("status") == "completed" else 1
+
+    server_url = args.server or DEFAULT_COMFYUI_SERVER
 
     if args.batch or args.resume_batch:
-        with ComfyUIClient(server_url=args.server) as client:
+        with ComfyUIClient(server_url=server_url) as client:
             if not client.check_connection():
-                raise ComfyUIError(f"ComfyUI server did not respond at {args.server}")
+                raise ComfyUIError(f"ComfyUI server did not respond at {server_url}")
             manager = JobManager(
                 project_root=PROJECT_ROOT, products_directory=PRODUCTS_DIRECTORY,
                 workflow_path=WORKFLOW_PATH, comfyui_client=client,
@@ -319,9 +369,9 @@ def main():
 
     product_id = args.product or "product_001"
     refs, all_prompts, prompts = prepare_product(product_id)
-    with ComfyUIClient(server_url=args.server) as client:
+    with ComfyUIClient(server_url=server_url) as client:
         if not client.check_connection():
-            raise ComfyUIError(f"ComfyUI server did not respond at {args.server}")
+            raise ComfyUIError(f"ComfyUI server did not respond at {server_url}")
         manager = JobManager(
             project_root=PROJECT_ROOT, products_directory=PRODUCTS_DIRECTORY,
             workflow_path=WORKFLOW_PATH, comfyui_client=client,

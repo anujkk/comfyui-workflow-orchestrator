@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import struct
+import zlib
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -10,7 +12,18 @@ import pytest
 
 from modules.job_manager import JobManager, JobManagerError, generate_job_id
 
-PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"0" * 40
+
+def _png_chunk(chunk_type: bytes, data: bytes) -> bytes:
+    crc = zlib.crc32(chunk_type + data) & 0xFFFFFFFF
+    return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", crc)
+
+
+PNG_BYTES = (
+    b"\x89PNG\r\n\x1a\n"
+    + _png_chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+    + _png_chunk(b"IDAT", zlib.compress(b"\x00\xff\x00\x00"))
+    + _png_chunk(b"IEND", b"")
+)
 REPO_WORKFLOW = (
     Path(__file__).resolve().parent.parent
     / "workflows"
